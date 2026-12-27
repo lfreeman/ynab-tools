@@ -11,7 +11,7 @@ from rich.table import Table
 
 from ..api import client
 from ..config import ProfileError, load_config, save_config
-from ..utils.formatting import err_console, format_amount, format_amount_colored, print_json
+from ..utils.formatting import err_console, format_amount, format_amount_colored, parse_amount, print_json
 
 app = typer.Typer(help="Budget management.", no_args_is_help=True)
 console = Console()
@@ -80,6 +80,9 @@ def assign_budget(
         None, "--plan", help="Plan file: the JSON a preview printed, as the owner reviewed it"
     ),
     month: str | None = typer.Option(None, "--month", "-m", help="Month (YYYY-MM) to preview, default current"),
+    only: str | None = typer.Option(
+        None, "--only", help="Comma-separated steps to keep: overspent, cards, underfunded, goals"
+    ),
     json_output: bool = JsonFlag,
     budget: str | None = typer.Option(None, "--budget", "-b", help="Budget ID override"),
 ):
@@ -91,8 +94,13 @@ def assign_budget(
     items, then --apply --plan FILE writes it. Apply refuses a plan whose
     categories changed since the preview, and skips items already applied.
     """
-    from ..money.assign import PlanError, apply_plan, assign_answer
+    from ..money.assign import ONLY_STEPS, PlanError, apply_plan, assign_answer
     from .money import _emit
+
+    steps = {s.strip() for s in only.split(",") if s.strip()} if only else None
+    if steps and not steps <= ONLY_STEPS.keys():
+        err_console.print(f"[red]--only takes: {', '.join(ONLY_STEPS)}[/red]")
+        raise typer.Exit(1)
 
     if apply != (plan_file is not None):
         err_console.print("[red]--apply and --plan go together: preview first, then apply the saved plan.[/red]")
@@ -102,7 +110,7 @@ def assign_budget(
             answer = apply_plan(json.loads(plan_file.read_text()), budget_id=budget)
         else:
             answer = assign_answer(
-                budget_id=budget, month=date.fromisoformat(f"{month}-01") if month else None
+                budget_id=budget, month=date.fromisoformat(f"{month}-01") if month else None, only=steps
             )
     except (RuntimeError, ProfileError, PlanError, OSError, ValueError) as e:
         err_console.print(f"[red]{escape(str(e))}[/red]")
@@ -143,6 +151,73 @@ def _print_assign_items(items: list[dict]) -> None:
             row.append(i["outcome"])
         table.add_row(*row)
     console.print(table)
+
+
+def _find_category(categories: list, name: str):
+    """The one visible category whose name contains `name`; an exact name wins a tie. None otherwise."""
+    matches = [c for c in categories if not c.hidden and not c.deleted and name.lower() in c.name.lower()]
+    exact = [c for c in matches if c.name.lower() == name.lower()]
+    found = exact if len(exact) == 1 else matches
+    if len(found) == 1:
+        return found[0]
+    if found:
+        err_console.print(f"[red]'{escape(name)}' matches several categories: "
+                          f"{escape(', '.join(c.name for c in found))}[/red]")
+    else:
+        err_console.print(f"[red]No category matches '{escape(name)}'[/red]")
+    return None
+
+
+@app.command("move")
+def move_money(
+    amount: str = typer.Argument(..., help="Dollars to move, e.g. 1529.70"),
+    source: str = typer.Option(..., "--from", help="Category to take the money from"),
+    target: str = typer.Option(..., "--to", help="Category to give it to"),
+    month: str | None = typer.Option(None, "--month", "-m", help="Month (YYYY-MM), default current"),
+    apply: bool = typer.Option(False, "--apply", help="Write the change; without it, only preview"),
+    budget: str | None = typer.Option(None, "--budget", "-b", help="Budget ID override"),
+):
+    """Move assigned money from one category to another within a month.
+
+    Ready to Assign does not change: the source's assigned amount drops by the
+    amount and the target's rises by it. Previews unless --apply is given.
+    """
+    try:
+        milliunits = parse_amount(amount)
+    except ValueError as e:
+        err_console.print(f"[red]{e}[/red]")
+        raise typer.Exit(1)
+    if milliunits <= 0:
+        err_console.print("[red]The amount must be above zero.[/red]")
+        raise typer.Exit(1)
+
+    month_str = f"{month}-01" if month else date.today().replace(day=1).isoformat()
+    try:
+        categories = client.get_month(month_str, budget_id=budget).categories
+    except RuntimeError as e:
+        err_console.print(f"[red]{e}[/red]")
+        raise typer.Exit(1)
+    src, dst = _find_category(categories, source), _find_category(categories, target)
+    if src is None or dst is None:
+        raise typer.Exit(1)
+    if src.id == dst.id:
+        err_console.print("[red]--from and --to name the same category.[/red]")
+        raise typer.Exit(1)
+
+    table = Table(title=f"Move {format_amount(milliunits)} in {month_str[:7]}")
+    table.add_column("Category")
+    table.add_column("Assigned now", justify="right")
+    table.add_column("After", justify="right")
+    table.add_row(escape(src.name), format_amount(src.budgeted), format_amount(src.budgeted - milliunits))
+    table.add_row(escape(dst.name), format_amount(dst.budgeted), format_amount(dst.budgeted + milliunits))
+    console.print(table)
+
+    if not apply:
+        console.print("[dim]Nothing written. Add --apply to make this change.[/dim]")
+        return
+    client.update_month_category(month_str, str(src.id), src.budgeted - milliunits, budget_id=budget)
+    client.update_month_category(month_str, str(dst.id), dst.budgeted + milliunits, budget_id=budget)
+    console.print("[green]✓[/green] Moved. Ready to Assign is unchanged.")
 
 
 @app.command("plan")

@@ -5,7 +5,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -16,6 +16,8 @@ ENV_FILE = CONFIG_DIR / ".env"
 PROFILE_FILE = CONFIG_DIR / "profile.json"
 RULES_FILE = CONFIG_DIR / "rules.json"
 SNAPSHOT_DIR = CONFIG_DIR / "snapshots"
+DELETED_SCHEDULES_FILE = CONFIG_DIR / "deleted_schedules.json"
+PRIVATE_FILE = CONFIG_DIR / "private.json"
 
 
 @dataclass
@@ -236,8 +238,8 @@ def save_statement(account: str, balance: int, on: date) -> None:
 class Rule:
     """One payee pattern and the category it assigns.
 
-    `match` and `exclude` are regular expressions tested against the payee name,
-    case-insensitively. Rules are evaluated in order and the first match wins,
+    `match` and `exclude` are regular expressions tested against the payee name
+    and the bank's original description, case-insensitively. Rules are evaluated in order and the first match wins,
     so a specific rule placed above a broad one acts as an override.
     """
 
@@ -302,6 +304,64 @@ def save_rules(rules: list[dict]) -> None:
     ensure_config_dir()
     with open(RULES_FILE, "w") as f:
         json.dump({"rules": rules}, f, indent=2, ensure_ascii=False)
+
+
+def load_deleted_schedules() -> dict[str, dict]:
+    """Schedules this CLI deleted, keyed by id: `{payee, deleted_at}` (ISO timestamp).
+
+    The API keeps listing a deleted schedule for a while, and another device can
+    sync it back; this record is how either case is told apart from a schedule
+    nobody deleted. Missing file means nothing was recorded.
+    """
+    if not DELETED_SCHEDULES_FILE.exists():
+        return {}
+    return json.loads(DELETED_SCHEDULES_FILE.read_text())
+
+
+def record_deleted_schedule(schedule_id: str, payee: str | None, when: datetime | None = None) -> None:
+    """Add one deleted schedule to the record, replacing an earlier entry for the same id."""
+    record = load_deleted_schedules()
+    record[schedule_id] = {"payee": payee or "", "deleted_at": (when or datetime.now()).isoformat(timespec="seconds")}
+    DELETED_SCHEDULES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    DELETED_SCHEDULES_FILE.write_text(json.dumps(record, indent=2, ensure_ascii=False))
+
+
+def load_private_data():
+    """Everything the commit check must keep out of the repo, plus warnings.
+
+    Reads `private.json` (`{"terms": [...]}`, kept by the owner), the card
+    last-4 digits in `profile.json`, the API token in `.env`, and every amount
+    in every saved snapshot. A missing source is a warning, never an error, so
+    the other sources are still checked. Returns `(PrivateData, warnings)`.
+    """
+    from dotenv import dotenv_values
+
+    from .privacy import PrivateData
+
+    data, warnings = PrivateData(), []
+    if PRIVATE_FILE.exists():
+        data.terms = [str(t) for t in json.loads(PRIVATE_FILE.read_text()).get("terms", [])]
+    else:
+        warnings.append(f"{PRIVATE_FILE.name} not found: names and payees are not checked")
+    if PROFILE_FILE.exists():
+        data.card_last4 = {str(k) for k in json.loads(PROFILE_FILE.read_text()).get("card_last4", {})}
+    token = os.environ.get("YNAB_API_KEY")
+    if not token and ENV_FILE.exists():
+        token = dotenv_values(ENV_FILE).get("YNAB_API_KEY")
+    if token:
+        data.secrets = [token]
+    if SNAPSHOT_DIR.exists():
+        for path in SNAPSHOT_DIR.glob("*.json"):
+            snapshot = json.loads(path.read_text())
+            for month in snapshot.get("months", {}).values():
+                data.amounts |= {abs(v) for v in month.values() if isinstance(v, int)}
+                for cat in month.get("categories", {}).values():
+                    data.amounts |= {abs(v) for v in cat.values() if isinstance(v, int) and not isinstance(v, bool)}
+            for acct in snapshot.get("accounts", {}).values():
+                data.amounts |= {abs(v) for v in acct.values() if isinstance(v, int) and not isinstance(v, bool)}
+    else:
+        warnings.append("no saved snapshots: real amounts are not checked")
+    return data, warnings
 
 
 def save_env_file(credentials: dict[str, str]) -> None:

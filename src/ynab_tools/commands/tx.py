@@ -9,8 +9,9 @@ from rich.console import Console
 from rich.table import Table
 
 from ..api import client
-from ..config import load_config
-from ..utils.formatting import err_console, format_amount, format_amount_colored, print_json, short_id
+from ..config import load_config, load_deleted_schedules
+from ..money.quality import tracking_account_ids
+from ..utils.formatting import err_console, format_amount, format_amount_colored, parse_amount, print_json, short_id
 
 app = typer.Typer(help="Transaction management.", no_args_is_help=True)
 console = Console()
@@ -54,8 +55,8 @@ def _resolve_category(name: str, budget_id: str | None = None) -> str | None:
     return None
 
 
-def _resolve_account(name: str, budget_id: str | None = None) -> str | None:
-    """Resolve an account name (substring) to its ID."""
+def _find_account(name: str, budget_id: str | None = None):
+    """Resolve an open account by name (substring; an exact name wins a tie), or None."""
     accounts = client.list_accounts(budget_id=budget_id)
     matches = [a for a in accounts if not a.closed and name.lower() in a.name.lower()]
 
@@ -64,16 +65,22 @@ def _resolve_account(name: str, budget_id: str | None = None) -> str | None:
         return None
 
     if len(matches) == 1:
-        return str(matches[0].id)
+        return matches[0]
 
     exact = [a for a in matches if a.name.lower() == name.lower()]
     if len(exact) == 1:
-        return str(exact[0].id)
+        return exact[0]
 
     console.print(f"[yellow]Multiple accounts match '{name}':[/yellow]")
     for a in matches:
         console.print(f"  {a.name}  [dim]{a.id}[/dim]")
     return None
+
+
+def _resolve_account(name: str, budget_id: str | None = None) -> str | None:
+    """Resolve an account name (substring) to its ID."""
+    account = _find_account(name, budget_id)
+    return str(account.id) if account else None
 
 
 # ── Commands ─────────────────────────────────────────────────────────────────
@@ -88,6 +95,7 @@ def list_txs(
     days: int | None = typer.Option(None, "--days", "-d", help="Last N days"),
     payee: str | None = typer.Option(None, "--payee", "-p", help="Filter by payee name (substring)"),
     memo: str | None = typer.Option(None, "--memo", help="Filter by memo (substring)"),
+    amount: str | None = typer.Option(None, "--amount", help="Exact amount in dollars, either sign (e.g. 1234.56)"),
     limit: int | None = typer.Option(None, "--limit", "-n", help="Limit number of results"),
     group_by_payee: bool = typer.Option(False, "--group-by-payee", "-g", help="Group by payee (summary view)"),
     include_transfers: bool = typer.Option(
@@ -129,10 +137,23 @@ def list_txs(
         txs = [t for t in txs if payee.lower() in (t.payee_name or "").lower()]
     if memo:
         txs = [t for t in txs if memo.lower() in (t.memo or "").lower()]
+    if amount:
+        try:
+            wanted = abs(parse_amount(amount))
+        except ValueError as e:
+            console.print(f"[red]{e}[/red]")
+            raise typer.Exit(1)
+        txs = [t for t in txs if abs(t.amount) == wanted]
 
     # Filter out transfers and balance adjustments when viewing uncategorized or grouping
     if (group_by_payee or uncategorized) and not include_transfers:
         txs = [t for t in txs if not t.transfer_account_id]
+        try:
+            off_budget = tracking_account_ids(client.list_accounts(budget_id=budget))
+        except RuntimeError as e:
+            console.print(f"[red]{e}[/red]")
+            raise typer.Exit(1)
+        txs = [t for t in txs if str(t.account_id) not in off_budget]
         txs = [t for t in txs if (t.payee_name or "") not in ("Starting Balance", "Manual Balance Adjustment")]
 
     # Sort by date descending
@@ -413,10 +434,22 @@ def update_tx(
     ),
     clear: bool = typer.Option(False, "--clear", help="Mark as cleared"),
     approve: bool = typer.Option(False, "--approve", help="Mark as approved"),
+    transfer: str | None = typer.Option(
+        None, "--transfer", help="Make it a transfer with this account (YNAB adds the other side)"
+    ),
     budget: str | None = BudgetOpt,
 ):
     """Update transaction fields."""
     data = {}
+
+    if transfer:
+        account = _find_account(transfer, budget)
+        if not account:
+            raise typer.Exit(1)
+        if client.get_transaction(id, budget_id=budget).transfer_account_id:
+            console.print("[red]Already a transfer — change its payee in the app instead.[/red]")
+            raise typer.Exit(1)
+        data["payee_id"] = str(account.transfer_payee_id)
 
     if category:
         cat_id = _resolve_category(category, budget)
@@ -975,7 +1008,11 @@ def ghosts_txs(
 
     if not keep_schedules:
         try:
-            offenders = _ghost_schedules(client.list_scheduled_transactions(budget_id=budget), ghosts)
+            # A schedule this CLI already deleted can stay listed for a while; it
+            # produces nothing more, so it does not block deleting its ghosts.
+            deleted = load_deleted_schedules()
+            live = [s for s in client.list_scheduled_transactions(budget_id=budget) if str(s.id) not in deleted]
+            offenders = _ghost_schedules(live, ghosts)
         except RuntimeError as e:
             console.print(f"[red]{e}[/red]")
             raise typer.Exit(1)
@@ -1147,16 +1184,21 @@ def transfers_txs(
 def _apply_rules(txs: list, rules: list) -> list[tuple]:
     """Pair each uncategorized transaction with the first rule that matches.
 
+    A rule is tested against the YNAB payee name and the bank's original
+    description, since YNAB shortens payees ("Online Transfer To Check") and
+    drops the detail a rule may need. `exclude` only blocks the text it matches.
+
     Returns (transaction, rule) pairs. Order matters: the first match wins, so a
     specific rule above a broad one overrides it.
     """
     matched = []
     for t in txs:
-        payee = t.payee_name or ""
+        texts = [x for x in (t.payee_name, getattr(t, "import_payee_name_original", None)) if x]
         for rule in rules:
-            if rule.exclude and re.search(rule.exclude, payee, re.I):
-                continue
-            if re.search(rule.match, payee, re.I):
+            if any(
+                re.search(rule.match, text, re.I) and not (rule.exclude and re.search(rule.exclude, text, re.I))
+                for text in texts
+            ):
                 matched.append((t, rule))
                 break
     return matched
@@ -1192,7 +1234,7 @@ def categorize_by_rules(
     try:
         txs = [t for t in client.list_transactions(budget_id=budget) if not t.deleted]
         # Tracking accounts sit outside the budget: their transactions never take a category.
-        off_budget = {str(a.id) for a in client.list_accounts(budget_id=budget) if not a.on_budget}
+        off_budget = tracking_account_ids(client.list_accounts(budget_id=budget))
     except RuntimeError as e:
         console.print(f"[red]{e}[/red]")
         raise typer.Exit(1)

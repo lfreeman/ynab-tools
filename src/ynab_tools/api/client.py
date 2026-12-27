@@ -8,6 +8,10 @@ import ynab
 from ..config import load_config
 from .ratelimit import RateLimitedApiClient
 
+# Without since_date the API returns only the last 12 months, silently. Ask for
+# everything from a date older than any budget unless the caller narrows it.
+FULL_HISTORY_SINCE = "2000-01-01"
+
 
 @lru_cache
 def _get_client() -> ynab.ApiClient:
@@ -120,9 +124,7 @@ def list_transactions(
 ) -> list:
     """List transactions with optional filters."""
     api = ynab.TransactionsApi(_get_client())
-    kwargs = {}
-    if since_date:
-        kwargs["since_date"] = since_date
+    kwargs = {"since_date": since_date or FULL_HISTORY_SINCE}
     if type:
         kwargs["type"] = type
     response = api.get_transactions(_budget_id(budget_id), **kwargs)
@@ -137,9 +139,7 @@ def list_transactions_by_account(
 ) -> list:
     """List transactions for a specific account."""
     api = ynab.TransactionsApi(_get_client())
-    kwargs = {}
-    if since_date:
-        kwargs["since_date"] = since_date
+    kwargs = {"since_date": since_date or FULL_HISTORY_SINCE}
     if type:
         kwargs["type"] = type
     response = api.get_transactions_by_account(_budget_id(budget_id), account_id, **kwargs)
@@ -153,9 +153,7 @@ def list_transactions_by_category(
 ) -> list:
     """List transactions for a specific category."""
     api = ynab.TransactionsApi(_get_client())
-    kwargs = {}
-    if since_date:
-        kwargs["since_date"] = since_date
+    kwargs = {"since_date": since_date or FULL_HISTORY_SINCE}
     response = api.get_transactions_by_category(_budget_id(budget_id), category_id, **kwargs)
     return response.data.transactions
 
@@ -167,9 +165,7 @@ def list_transactions_by_payee(
 ) -> list:
     """List transactions for a specific payee."""
     api = ynab.TransactionsApi(_get_client())
-    kwargs = {}
-    if since_date:
-        kwargs["since_date"] = since_date
+    kwargs = {"since_date": since_date or FULL_HISTORY_SINCE}
     response = api.get_transactions_by_payee(_budget_id(budget_id), payee_id, **kwargs)
     return response.data.transactions
 

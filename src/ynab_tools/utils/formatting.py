@@ -2,6 +2,7 @@
 
 import json
 import sys
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from rich.console import Console
@@ -13,6 +14,18 @@ err_console = Console(stderr=True)
 def millis_to_dollars(milliunits: int) -> float:
     """Convert milliunits to dollars."""
     return milliunits / 1000
+
+
+def parse_amount(text: str) -> int:
+    """Read a dollar amount such as `1234.56`, `$1,234.56` or `-12` as milliunits.
+
+    Raises ValueError when the text is not an amount.
+    """
+    cleaned = text.strip().replace(",", "").replace("$", "")
+    try:
+        return int((Decimal(cleaned) * 1000).to_integral_value())
+    except InvalidOperation:
+        raise ValueError(f"not an amount: {text!r}") from None
 
 
 def format_amount(milliunits: int) -> str:

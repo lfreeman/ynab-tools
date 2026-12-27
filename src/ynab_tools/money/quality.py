@@ -210,6 +210,11 @@ def stale_feeds(accounts: list, txs: list, today: date, days: int = FEED_STALE_D
     return stale
 
 
+def tracking_account_ids(accounts: list) -> set[str]:
+    """Ids of off-budget (tracking) accounts, whose transactions never take a category."""
+    return {str(a.id) for a in accounts if not a.on_budget}
+
+
 def stale_tracking_values(accounts: list, txs: list, today: date, days: int = FEED_STALE_DAYS) -> list[tuple]:
     """Open tracking accounts whose value was last updated more than `days` before `today`.
 

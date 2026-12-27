@@ -8,6 +8,7 @@ from rich.console import Console
 from rich.table import Table
 
 from ..api import client
+from ..config import record_deleted_schedule
 from ..utils.formatting import format_amount, format_amount_colored, print_json, short_id
 
 app = typer.Typer(help="Scheduled/recurring transactions.", no_args_is_help=True)
@@ -108,7 +109,12 @@ def delete_scheduled(
 
     s = matches[0]
     api = ynab_sdk.ScheduledTransactionsApi(client._get_client())
-    api.delete_scheduled_transaction(client._budget_id(budget), str(s.id))
+    try:
+        api.delete_scheduled_transaction(client._budget_id(budget), str(s.id))
+    except Exception as e:
+        console.print(f"[red]✗ {s.payee_name}: {e}[/red]")
+        raise typer.Exit(1)
+    record_deleted_schedule(str(s.id), s.payee_name)
     console.print(
         f"[green]✓[/green] Deleted scheduled {s.payee_name} {format_amount(s.amount)} (next was {s.date_next})"
     )
@@ -315,6 +321,7 @@ def prune_scheduled(
     for s, _produced in offenders:
         try:
             api.delete_scheduled_transaction(bid, str(s.id))
+            record_deleted_schedule(str(s.id), s.payee_name)
             removed += 1
         except Exception as e:
             console.print(f"[red]  ✗ {s.payee_name}: {e}[/red]")

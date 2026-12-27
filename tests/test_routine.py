@@ -120,3 +120,57 @@ def test_routine_names_a_linked_account_that_stopped_importing(mock_client):
 
     assert "Store Card" in out
     assert "not imported" in out
+
+
+# ── restored schedules ───────────────────────────────────────────────────────
+
+
+def _active_schedule(sid, payee):
+    s = MagicMock()
+    s.id = sid
+    s.payee_name = payee
+    s.deleted = False
+    return s
+
+
+@patch("ynab_tools.commands.routine.client")
+def test_routine_flags_a_deleted_schedule_that_came_back(mock_client):
+    """Another device syncing old data can restore schedules without any warning."""
+    from datetime import datetime
+
+    from ynab_tools.config import record_deleted_schedule
+
+    record_deleted_schedule("s1", "Streaming Co", when=datetime.now() - timedelta(days=3))
+    _setup(mock_client, [], [])
+    mock_client.list_scheduled_transactions.return_value = [_active_schedule("s1", "Streaming Co")]
+
+    result = runner.invoke(app, ["routine"])
+    out = " ".join(result.output.split())
+
+    assert "FAIL" in out and "came back" in out and "Streaming Co" in out
+
+
+@patch("ynab_tools.commands.routine.client")
+def test_routine_allows_the_api_a_day_to_stop_listing_a_deleted_schedule(mock_client):
+    from datetime import datetime
+
+    from ynab_tools.config import record_deleted_schedule
+
+    record_deleted_schedule("s1", "Streaming Co", when=datetime.now() - timedelta(hours=2))
+    _setup(mock_client, [], [])
+    mock_client.list_scheduled_transactions.return_value = [_active_schedule("s1", "Streaming Co")]
+
+    result = runner.invoke(app, ["routine"])
+
+    assert "came back" not in result.output
+
+
+@patch("ynab_tools.commands.routine.client")
+def test_routine_without_a_deletion_record_reports_no_restored_schedules(mock_client):
+    _setup(mock_client, [], [])
+    mock_client.list_scheduled_transactions.return_value = [_active_schedule("s1", "Streaming Co")]
+
+    result = runner.invoke(app, ["routine"])
+
+    assert result.exit_code == 0, result.output
+    assert "came back" not in result.output

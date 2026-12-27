@@ -428,16 +428,16 @@ def test_statement_before_the_payment_keeps_unconfirmed_payment():
 
 def test_stale_tracking_values_flags_investment_left_at_its_starting_balance():
     """A starting balance months old, never reconciled, means the value is out of date."""
-    ira = _account("ira", balance=226_815_970, acct_type="otherAsset", on_budget=False,
+    ira = _account("ira", balance=200_000_000, acct_type="otherAsset", on_budget=False,
                    reconciled_days_ago=None, linked=False)
-    start = _tx("start", "ira", 226_815_970, 205, payee="Starting Balance")
+    start = _tx("start", "ira", 200_000_000, 205, payee="Starting Balance")
     assert stale_tracking_values([ira], [start], TODAY) == [(ira, _days_ago(205))]
 
 
 def test_stale_tracking_values_counts_a_recent_reconcile_and_ignores_budget_accounts():
-    fresh = _account("roth", balance=16_807_030, acct_type="otherAsset", on_budget=False,
+    fresh = _account("roth", balance=20_000_000, acct_type="otherAsset", on_budget=False,
                      reconciled_days_ago=3)
     empty = _account("old", balance=0, acct_type="otherAsset", on_budget=False, reconciled_days_ago=None)
     checking = _account("checking", balance=1_000_000, reconciled_days_ago=None)
-    start = _tx("start", "roth", 16_807_030, 205, payee="Starting Balance")
+    start = _tx("start", "roth", 20_000_000, 205, payee="Starting Balance")
     assert stale_tracking_values([fresh, empty, checking], [start], TODAY) == []

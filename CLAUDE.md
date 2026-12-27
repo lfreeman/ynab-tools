@@ -142,6 +142,9 @@ notebooks/explore.ipynb
 - Amounts are in "milliunits" - divide by 1000 for dollars
 - Budget ID required for most endpoints — set default with `ynab budget use`
 - Rate limit: 200 requests per hour
+- Transaction list endpoints return only the last 12 months when `since_date`
+  is omitted; `api/client.py` sends an early date by default so reads see the
+  full history
 - Batch update (`update_transactions`) returns None due to SDK 209 status handling — don't rely on return value
 - `transfer_account_id` and `transfer_transaction_id` are read-only — change transfers by changing `payee_id`
 - Deleting one side of a transfer deletes BOTH sides

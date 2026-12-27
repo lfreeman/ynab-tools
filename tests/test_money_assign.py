@@ -270,3 +270,34 @@ def test_write_failing_partway_reports_written_and_not_written(tmp_path):
         ("A", "written"), ("B", "failed"), ("C", "not_written"),
     ]
     assert "rate limited" in answer["items"][1]["error"]
+
+
+# ── --only ───────────────────────────────────────────────────────────────────
+
+def test_only_overspent_and_cards_keeps_just_those_steps():
+    snapshot = _snapshot(1_000_000, [
+        _category("groc", "Groceries", "Food", goal_under_funded=150_000),
+        _category("visa-pay", "Visa", "Credit Card Payments", balance=100_000),
+        _category("safety", "Safety Net", "Goals", goal_type="TBD", goal_target=500_000, goal_overall_left=500_000),
+    ], accounts=[_account("checking-a", 10_000_000), _account("Visa", -300_000, "creditCard")])
+
+    answer = propose(snapshot, only={"overspent", "cards"})
+
+    assert {i["step"] for i in answer["items"]} == {"cc_mismatch"}
+    assert answer["figures"]["total"]["value"] == 200_000
+
+
+def test_only_flag_previews_a_filtered_plan():
+    with patch("ynab_tools.money.assign.load_snapshot", return_value=_four_steps_snapshot()), \
+            patch("ynab_tools.money.assign.client"):
+        result = runner.invoke(app, ["budget", "assign", "--only", "cards", "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert {i["step"] for i in json.loads(result.stdout)["items"]} == {"cc_mismatch"}
+
+
+def test_only_flag_rejects_an_unknown_step():
+    result = runner.invoke(app, ["budget", "assign", "--only", "savings"])
+
+    assert result.exit_code == 1
+    assert "overspent" in result.output and "cards" in result.output

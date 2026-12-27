@@ -23,6 +23,13 @@ COMMAND = "budget assign"
 INTERNAL = {"uncategorized", "inflow: ready to assign", "deferred income"}
 # KTD10's order; a reclaim from an overfunded card payment sits with the card step.
 STEP_RANK = {"overspent": 0, "cc_mismatch": 1, "cc_overfunded": 1, "underfunded": 2, "goal": 3}
+# The names `--only` accepts, and the plan steps each one keeps.
+ONLY_STEPS = {
+    "overspent": {"overspent"},
+    "cards": {"cc_mismatch", "cc_overfunded"},
+    "underfunded": {"underfunded"},
+    "goals": {"goal"},
+}
 
 READY_TO_ASSIGN = "ready_to_assign"
 TOTAL = "total"
@@ -35,7 +42,9 @@ class PlanError(ValueError):
     """A plan file is not shaped like a `budget assign` preview; the message says where."""
 
 
-def assign_answer(budget_id: str | None = None, month: date | None = None, today: date | None = None) -> dict:
+def assign_answer(
+    budget_id: str | None = None, month: date | None = None, today: date | None = None, only: set[str] | None = None
+) -> dict:
     """Read the budget and return the preview answer for `month` (first day; default current).
 
     Makes no write. Reads the snapshot (3 requests), plus that month when it
@@ -45,10 +54,10 @@ def assign_answer(budget_id: str | None = None, month: date | None = None, today
     if month and month != snapshot.month:
         snapshot = replace(snapshot, month=month,
                            month_detail=client.get_month(month.isoformat(), budget_id=budget_id))
-    return propose(snapshot)
+    return propose(snapshot, only=only)
 
 
-def propose(snapshot: Snapshot) -> dict:
+def propose(snapshot: Snapshot, only: set[str] | None = None) -> dict:
     """The assignment preview for `snapshot.month`, as the KTD1 answer plus `items`.
 
     Items run in KTD10 order: overspending, card payment shortfalls (and
@@ -58,8 +67,9 @@ def propose(snapshot: Snapshot) -> dict:
     the items need more than Ready to Assign, they are kept in step order and,
     within a step, `funding_priority` group order while they fit; the rest go
     to `excluded`. Goals whose type is not TB/TBD are excluded (KTD7). A
-    negative Ready to Assign gives no items and a `shortfall` figure. Makes no
-    API requests.
+    negative Ready to Assign gives no items and a `shortfall` figure. `only`
+    names `ONLY_STEPS` keys; when given, the plan keeps just those steps. Makes
+    no API requests.
     """
     warnings = check_quality(snapshot)
     detail = snapshot.month_detail
@@ -161,6 +171,10 @@ def propose(snapshot: Snapshot) -> dict:
             })
         elif (c.goal_overall_left or 0) > 0 and str(c.id) not in proposed:
             add(c, "goal", c.goal_overall_left)
+
+    if only:
+        keep = set().union(*(ONLY_STEPS[name] for name in only))
+        items = [i for i in items if i["step"] in keep]
 
     total = sum(i["to"] - i["from"] for i in items)
     if total > rta:

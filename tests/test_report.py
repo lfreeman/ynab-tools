@@ -1,5 +1,6 @@
 """Tests for report commands and budget check."""
 
+import json
 from datetime import date, timedelta
 from unittest.mock import MagicMock, patch
 from uuid import UUID
@@ -889,3 +890,102 @@ def test_budget_check_card_in_credit_is_not_debt(mock_client):
     result = runner.invoke(app, ["budget", "check"])
 
     assert "mismatch" not in result.output.lower()
+
+
+# ── report category ──────────────────────────────────────────────────────────
+
+
+def _cat_tx(category_id, amount, tx_date, subtransactions=(), deleted=False):
+    t = MagicMock()
+    t.category_id = category_id
+    t.amount = amount
+    t.var_date = date.fromisoformat(tx_date)
+    t.deleted = deleted
+    t.subtransactions = list(subtransactions)
+    return t
+
+
+def _sub(category_id, amount, deleted=False):
+    s = MagicMock()
+    s.category_id = category_id
+    s.amount = amount
+    s.deleted = deleted
+    return s
+
+
+def _history_categories():
+    group = MagicMock()
+    group.name = "Family"
+    rent, school = MagicMock(), MagicMock()
+    rent.id, rent.name, rent.deleted = "rent", "Kid Rent", False
+    school.id, school.name, school.deleted = "school", "School", False
+    group.categories = [rent, school]
+    return [group]
+
+
+@patch("ynab_tools.commands.report.client")
+def test_report_category_totals_each_category_per_year(mock_client):
+    mock_client.list_categories.return_value = _history_categories()
+    mock_client.list_transactions.return_value = [
+        _cat_tx("rent", -1_000_000, "2025-03-01"),
+        _cat_tx("rent", -2_000_000, "2026-03-01"),
+        _cat_tx("school", -5_000_000, "2024-09-01"),
+        _cat_tx("other", -9_000_000, "2025-01-01"),
+    ]
+
+    result = runner.invoke(app, ["report", "category", "Kid Rent", "School", "--by", "year", "--json"])
+
+    assert result.exit_code == 0, result.output
+    rows = {r["period"]: r for r in json.loads(result.output)}
+    assert rows["2024"] == {"period": "2024", "Kid Rent": 0, "School": -5_000_000, "total": -5_000_000}
+    assert rows["2025"]["Kid Rent"] == -1_000_000 and rows["2025"]["total"] == -1_000_000
+    assert rows["2026"]["total"] == -2_000_000
+    assert mock_client.list_transactions.call_args.kwargs.get("since_date") is None
+
+
+@patch("ynab_tools.commands.report.client")
+def test_report_category_counts_only_the_split_line_in_the_category(mock_client):
+    mock_client.list_categories.return_value = _history_categories()
+    split = _cat_tx(None, -3_000_000, "2026-05-01",
+                    subtransactions=[_sub("school", -1_000_000), _sub("other", -2_000_000)])
+    mock_client.list_transactions.return_value = [split]
+
+    result = runner.invoke(app, ["report", "category", "School", "--json"])
+
+    assert json.loads(result.output) == [{"period": "2026", "School": -1_000_000, "total": -1_000_000}]
+
+
+@patch("ynab_tools.commands.report.client")
+def test_report_category_ignores_deleted_transactions_and_lines(mock_client):
+    mock_client.list_categories.return_value = _history_categories()
+    mock_client.list_transactions.return_value = [
+        _cat_tx("school", -1_000_000, "2026-05-01", deleted=True),
+        _cat_tx(None, -2_000_000, "2026-05-01", subtransactions=[_sub("school", -2_000_000, deleted=True)]),
+        _cat_tx("school", -500_000, "2026-06-01"),
+    ]
+
+    result = runner.invoke(app, ["report", "category", "School", "--json"])
+
+    assert json.loads(result.output)[0]["total"] == -500_000
+
+
+@patch("ynab_tools.commands.report.client")
+def test_report_category_by_month(mock_client):
+    mock_client.list_categories.return_value = _history_categories()
+    mock_client.list_transactions.return_value = [
+        _cat_tx("school", -1_000_000, "2026-05-01"),
+        _cat_tx("school", -2_000_000, "2026-06-15"),
+    ]
+
+    result = runner.invoke(app, ["report", "category", "School", "--by", "month", "--json"])
+
+    assert [r["period"] for r in json.loads(result.output)] == ["2026-05", "2026-06"]
+
+
+@patch("ynab_tools.commands.report.client")
+def test_report_category_refuses_an_unknown_category(mock_client):
+    mock_client.list_categories.return_value = _history_categories()
+
+    result = runner.invoke(app, ["report", "category", "Boats"])
+
+    assert result.exit_code == 1

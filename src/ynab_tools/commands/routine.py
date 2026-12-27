@@ -1,6 +1,6 @@
 """Routine check commands — daily and monthly checklists."""
 
-from datetime import date
+from datetime import date, datetime, timedelta
 
 import typer
 from rich.console import Console
@@ -12,6 +12,39 @@ app = typer.Typer(help="Daily/monthly routine checks.", invoke_without_command=T
 console = Console()
 
 BudgetOpt = typer.Option(None, "--budget", "-b", help="Budget ID override")
+
+
+RESTORE_GRACE = timedelta(hours=24)
+
+
+def _check_restored_schedules(budget_id: str | None) -> int:
+    """Report schedules this CLI deleted that are active again; returns 1 if any.
+
+    The API keeps listing a just-deleted schedule for a while, so only one still
+    listed `RESTORE_GRACE` after its deletion counts — that one was restored,
+    typically by another device syncing old data. Silent when nothing was recorded.
+    """
+    from ..config import load_deleted_schedules
+
+    record = load_deleted_schedules()
+    if not record:
+        return 0
+    cutoff = datetime.now() - RESTORE_GRACE
+    restored = [
+        s for s in client.list_scheduled_transactions(budget_id=budget_id)
+        if not s.deleted
+        and str(s.id) in record
+        and datetime.fromisoformat(record[str(s.id)]["deleted_at"]) < cutoff
+    ]
+    if not restored:
+        console.print("[green]  PASS[/green]  Deleted schedules are still gone")
+        return 0
+    names = ", ".join(sorted({s.payee_name or "?" for s in restored}))
+    console.print(
+        f"[red]  FAIL[/red]  {len(restored)} deleted schedule(s) came back: {names}"
+        " -- open YNAB on every device, let it sync, then delete them again"
+    )
+    return 1
 
 
 def _daily_checks(budget_id: str | None = None) -> int:
@@ -78,6 +111,8 @@ def _daily_checks(budget_id: str | None = None) -> int:
     else:
         console.print("[green]  PASS[/green]  No ghost transactions")
 
+    attention += _check_restored_schedules(budget_id)
+
     misrouted = _find_misrouted_payments(all_txs, accounts)
     if misrouted:
         attention += 1
@@ -94,7 +129,9 @@ def _daily_checks(budget_id: str | None = None) -> int:
         )
 
     # 1. Uncategorized transactions
-    off_budget = {str(a.id) for a in accounts if not a.on_budget}
+    from ..money.quality import tracking_account_ids
+
+    off_budget = tracking_account_ids(accounts)
     uncategorized = [
         t for t in txs
         if not t.transfer_account_id and not t.category_id

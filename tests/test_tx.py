@@ -21,7 +21,7 @@ runner = CliRunner()
 
 
 def _tx(account_id, amount, tx_date, payee=None, import_id=None, cleared="cleared",
-        transfer_account_id=None, matched=None, tx_id=None):
+        transfer_account_id=None, matched=None, tx_id=None, original=None):
     t = MagicMock()
     t.id = tx_id or f"{account_id}-{amount}-{tx_date}"
     t.account_id = account_id
@@ -29,6 +29,7 @@ def _tx(account_id, amount, tx_date, payee=None, import_id=None, cleared="cleare
     t.amount = amount
     t.var_date = date.fromisoformat(tx_date)
     t.payee_name = payee
+    t.import_payee_name_original = original
     t.import_id = import_id
     t.cleared = cleared
     t.transfer_account_id = transfer_account_id
@@ -103,22 +104,22 @@ def _transfer_pair(paid_date, amount, card_cleared="uncleared", card_import=None
 
 
 def test_flags_payment_the_receiving_card_never_confirmed():
-    issues = _find_unconfirmed_payments(_transfer_pair("2026-07-16", 782_680), today=date(2026, 10, 4))
+    issues = _find_unconfirmed_payments(_transfer_pair("2026-07-16", 800_000), today=date(2026, 10, 4))
 
     assert len(issues) == 1
     assert issues[0]["account_id"] == "card"
-    assert issues[0]["amount"] == 782_680
+    assert issues[0]["amount"] == 800_000
 
 
 def test_recent_payment_is_given_time_to_post():
     """Card feeds lag the bank by a few days; that is not a problem yet."""
-    issues = _find_unconfirmed_payments(_transfer_pair("2026-10-01", 782_680), today=date(2026, 10, 4))
+    issues = _find_unconfirmed_payments(_transfer_pair("2026-10-01", 800_000), today=date(2026, 10, 4))
 
     assert issues == []
 
 
 def test_confirmed_card_side_is_not_flagged():
-    txs = _transfer_pair("2026-07-16", 782_680, card_cleared="cleared", card_import="imp-in")
+    txs = _transfer_pair("2026-07-16", 800_000, card_cleared="cleared", card_import="imp-in")
 
     assert _find_unconfirmed_payments(txs, today=date(2026, 10, 4)) == []
 
@@ -129,8 +130,8 @@ def test_confirmed_card_side_is_not_flagged():
 def test_detects_ghost_beside_a_real_charge_of_a_different_amount():
     """The amounts differ — which is exactly why YNAB failed to auto-match."""
     txs = [
-        _tx("checking", -600_000, "2026-10-02", payee="O&R Utilities", cleared="uncleared"),
-        _tx("checking", -351_180, "2026-10-01", payee="O&R Utilities", import_id="imp-1"),
+        _tx("checking", -600_000, "2026-10-02", payee="Power Co", cleared="uncleared"),
+        _tx("checking", -350_000, "2026-10-01", payee="Power Co", import_id="imp-1"),
     ]
 
     ghosts, unconfirmed = _find_ghosts(txs)
@@ -143,7 +144,7 @@ def test_detects_ghost_beside_a_real_charge_of_a_different_amount():
 def test_entry_with_no_real_charge_is_unconfirmed_not_a_ghost():
     """A payment that genuinely stopped must never be auto-deleted."""
     txs = [
-        _tx("checking", -646_140, "2026-10-01", payee="Online Payment to Auto Loan",
+        _tx("checking", -600_000, "2026-10-01", payee="Online Payment to Auto Loan",
             cleared="uncleared"),
     ]
 
@@ -156,9 +157,9 @@ def test_entry_with_no_real_charge_is_unconfirmed_not_a_ghost():
 def test_a_matched_entry_is_not_a_ghost():
     """Matching clears import_id, so matched entries must be excluded."""
     txs = [
-        _tx("checking", -600_000, "2026-10-02", payee="O&R Utilities",
+        _tx("checking", -600_000, "2026-10-02", payee="Power Co",
             cleared="uncleared", matched="some-other-id"),
-        _tx("checking", -351_180, "2026-10-01", payee="O&R Utilities", import_id="imp-1"),
+        _tx("checking", -350_000, "2026-10-01", payee="Power Co", import_id="imp-1"),
     ]
 
     ghosts, unconfirmed = _find_ghosts(txs)
@@ -170,9 +171,9 @@ def test_a_matched_entry_is_not_a_ghost():
 def test_generic_words_do_not_pair_unrelated_bills():
     """Two different bills can both read "Online Payment to ..."."""
     txs = [
-        _tx("checking", -646_140, "2026-07-16", payee="Online Payment to Auto Loan",
+        _tx("checking", -600_000, "2026-07-16", payee="Online Payment to Auto Loan",
             cleared="uncleared"),
-        _tx("checking", -655_870, "2026-07-16", payee="Online Payment to Some Condo",
+        _tx("checking", -650_000, "2026-07-16", payee="Online Payment to Some Condo",
             import_id="imp-1"),
     ]
 
@@ -218,15 +219,15 @@ def _schedule(payee, sid=None):
 
 def test_ghost_schedules_names_the_schedule_behind_each_ghost():
     txs = [
-        _tx("checking", -600_000, "2026-10-02", payee="O&R Utilities", cleared="uncleared"),
-        _tx("checking", -351_180, "2026-10-01", payee="O&R Utilities", import_id="imp-1"),
+        _tx("checking", -600_000, "2026-10-02", payee="Power Co", cleared="uncleared"),
+        _tx("checking", -350_000, "2026-10-01", payee="Power Co", import_id="imp-1"),
     ]
     ghosts, _ = _find_ghosts(txs)
-    scheduled = [_schedule("O&R Utilities"), _schedule("Verizon")]
+    scheduled = [_schedule("Power Co"), _schedule("Verizon")]
 
     offenders = _ghost_schedules(scheduled, ghosts)
 
-    assert [s.payee_name for s, _ in offenders] == ["O&R Utilities"]
+    assert [s.payee_name for s, _ in offenders] == ["Power Co"]
     assert len(offenders[0][1]) == 1
 
 
@@ -244,8 +245,8 @@ def _rule(match, category, exclude=""):
     return Rule(match=match, category=category, exclude=exclude)
 
 
-def _uncategorized(payee):
-    t = _tx("checking", -1000, "2026-06-01", payee=payee)
+def _uncategorized(payee, original=None):
+    t = _tx("checking", -1000, "2026-06-01", payee=payee, original=original)
     t.category_id = None
     return t
 
@@ -286,6 +287,38 @@ def test_exclude_prevents_a_match():
     assert len(_apply_rules([_uncategorized("Hudson News JFK")], rules)) == 1
 
 
+def test_rule_matches_the_bank_text_when_ynab_shortened_the_payee():
+    rules = [_rule(r"transfer to (chk|checking) \.*9999", "Rent")]
+    t = _uncategorized("Online Transfer To Check", original="Online Transfer to CHK ...9999 transaction#: 1")
+
+    matched = _apply_rules([t], rules)
+
+    assert [r.category for _, r in matched] == ["Rent"]
+
+
+def test_rule_still_matches_the_payee_when_there_is_no_bank_text():
+    rules = [_rule("cafe", "Eating Out")]
+
+    assert len(_apply_rules([_uncategorized("Blue Bottle Cafe", original=None)], rules)) == 1
+
+
+def test_exclude_only_blocks_the_text_it_matches():
+    """An exclude hit on the payee does not cancel a clean match on the bank text."""
+    rules = [_rule("hudson", "Travel", exclude="beach glass")]
+    t = _uncategorized("Hudson Beach Glass", original="HUDSON NEWS JFK T4")
+
+    assert len(_apply_rules([t], rules)) == 1
+    both = _uncategorized("Hudson Beach Glass", original="HUDSON BEACH GLASS")
+    assert _apply_rules([both], rules) == []
+
+
+def test_first_rule_wins_across_payee_and_bank_text():
+    rules = [_rule("chk", "Rent"), _rule("transfer", "Transfers")]
+    t = _uncategorized("Online Transfer To Check", original="Online Transfer to CHK ...9999")
+
+    assert _apply_rules([t], rules)[0][1].category == "Rent"
+
+
 def test_unmatched_payee_is_left_alone():
     rules = [_rule("cafe", "Eating Out")]
 
@@ -297,8 +330,8 @@ def test_unmatched_payee_is_left_alone():
 
 def _ghost_and_twin():
     return [
-        _tx("checking", -600_000, "2026-10-02", payee="O&R Utilities", cleared="uncleared"),
-        _tx("checking", -351_180, "2026-10-01", payee="O&R Utilities", import_id="imp-1"),
+        _tx("checking", -600_000, "2026-10-02", payee="Power Co", cleared="uncleared"),
+        _tx("checking", -350_000, "2026-10-01", payee="Power Co", import_id="imp-1"),
     ]
 
 
@@ -306,7 +339,7 @@ def _ghost_and_twin():
 def test_ghost_delete_refuses_while_a_schedule_still_produces_them(mock_client):
     """Deleting first erases the evidence `scheduled prune` needs."""
     mock_client.list_transactions.return_value = _ghost_and_twin()
-    mock_client.list_scheduled_transactions.return_value = [_schedule("O&R Utilities")]
+    mock_client.list_scheduled_transactions.return_value = [_schedule("Power Co")]
 
     result = runner.invoke(app, ["tx", "ghosts", "--delete"])
 
@@ -318,12 +351,28 @@ def test_ghost_delete_refuses_while_a_schedule_still_produces_them(mock_client):
 @patch("ynab_tools.commands.tx.client")
 def test_ghost_delete_proceeds_with_keep_schedules(mock_client):
     mock_client.list_transactions.return_value = _ghost_and_twin()
-    mock_client.list_scheduled_transactions.return_value = [_schedule("O&R Utilities")]
+    mock_client.list_scheduled_transactions.return_value = [_schedule("Power Co")]
 
     with patch("ynab.TransactionsApi") as api:
         result = runner.invoke(app, ["tx", "ghosts", "--delete", "--keep-schedules"])
 
     assert result.exit_code == 0
+    api.return_value.delete_transaction.assert_called_once()
+
+
+@patch("ynab_tools.commands.tx.client")
+def test_ghost_delete_proceeds_when_the_schedule_was_already_deleted(mock_client):
+    """The API keeps listing a deleted schedule for a while; the CLI's own record wins."""
+    from ynab_tools.config import record_deleted_schedule
+
+    record_deleted_schedule("Power Co", "Power Co")
+    mock_client.list_transactions.return_value = _ghost_and_twin()
+    mock_client.list_scheduled_transactions.return_value = [_schedule("Power Co")]
+
+    with patch("ynab.TransactionsApi") as api:
+        result = runner.invoke(app, ["tx", "ghosts", "--delete"])
+
+    assert result.exit_code == 0, result.output
     api.return_value.delete_transaction.assert_called_once()
 
 
@@ -388,3 +437,113 @@ def test_audit_reports_misrouted_payment_whatever_the_checking_account_is_called
     assert len(issues) == 1
     assert issues[0]["linked_to"] == "Card A"
     assert issues[0]["should_be"] == "card-b"
+
+
+# ── uncategorized listing ────────────────────────────────────────────────────
+
+
+@patch("ynab_tools.commands.tx.client")
+def test_uncategorized_list_leaves_out_tracking_account_updates(mock_client):
+    """Balance updates on investment accounts never take a category; routine skips them too."""
+    update = _tx("ira", 1_000_000, "2026-10-17", payee="Broker Market Value")
+    charge = _tx("checking", -20_000, "2026-10-18", payee="Corner Shop")
+    for t in (update, charge):
+        t.category_id = None
+        t.memo = None
+        t.to_dict.return_value = {"payee_name": t.payee_name}
+    mock_client.list_transactions.return_value = [update, charge]
+    mock_client.list_accounts.return_value = [
+        MagicMock(id="ira", on_budget=False),
+        MagicMock(id="checking", on_budget=True),
+    ]
+
+    result = runner.invoke(app, ["tx", "list", "--uncategorized", "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert [t["payee_name"] for t in json.loads(result.output)] == ["Corner Shop"]
+
+
+@patch("ynab_tools.commands.tx.client")
+def test_uncategorized_list_can_still_include_tracking_entries(mock_client):
+    update = _tx("ira", 1_000_000, "2026-10-17", payee="Broker Market Value")
+    update.category_id = None
+    update.memo = None
+    update.to_dict.return_value = {"payee_name": update.payee_name}
+    mock_client.list_transactions.return_value = [update]
+    mock_client.list_accounts.return_value = [MagicMock(id="ira", on_budget=False)]
+
+    result = runner.invoke(app, ["tx", "list", "--uncategorized", "--include-transfers", "--json"])
+
+    assert [t["payee_name"] for t in json.loads(result.output)] == ["Broker Market Value"]
+
+
+# ── find by amount / make a transfer ─────────────────────────────────────────
+
+
+def _listed(account_id, amount, payee):
+    t = _tx(account_id, amount, "2026-11-20", payee=payee)
+    t.memo = None
+    t.to_dict.return_value = {"payee_name": payee, "amount": amount}
+    return t
+
+
+@patch("ynab_tools.commands.tx.client")
+def test_list_by_amount_matches_either_sign(mock_client):
+    mock_client.list_transactions.return_value = [
+        _listed("card", 2_000_500, "Card Payment"),
+        _listed("checking", -2_000_500, "Card Payment"),
+        _listed("checking", -2_000_510, "Something Else"),
+    ]
+
+    result = runner.invoke(app, ["tx", "list", "--amount", "$2,000.50", "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert sorted(t["amount"] for t in json.loads(result.output)) == [-2_000_500, 2_000_500]
+
+
+@patch("ynab_tools.commands.tx.client")
+def test_list_by_amount_rejects_text_that_is_not_an_amount(mock_client):
+    result = runner.invoke(app, ["tx", "list", "--amount", "lots"])
+
+    assert result.exit_code == 1
+
+
+def _account_obj(aid, name, transfer_payee_id):
+    a = MagicMock()
+    a.id = aid
+    a.name = name
+    a.closed = False
+    a.transfer_payee_id = transfer_payee_id
+    return a
+
+
+@patch("ynab_tools.commands.tx.client")
+def test_update_transfer_points_the_payee_at_the_account(mock_client):
+    mock_client.list_accounts.return_value = [_account_obj("chk", "Main Checking", "payee-chk")]
+    mock_client.get_transaction.return_value = MagicMock(transfer_account_id=None)
+
+    result = runner.invoke(app, ["tx", "update", "tx-1", "--transfer", "Main Checking"])
+
+    assert result.exit_code == 0, result.output
+    assert mock_client.update_transaction.call_args.args[1] == {"payee_id": "payee-chk"}
+
+
+@patch("ynab_tools.commands.tx.client")
+def test_update_transfer_refuses_an_unknown_account(mock_client):
+    mock_client.list_accounts.return_value = [_account_obj("chk", "Main Checking", "payee-chk")]
+
+    result = runner.invoke(app, ["tx", "update", "tx-1", "--transfer", "Savings"])
+
+    assert result.exit_code == 1
+    mock_client.update_transaction.assert_not_called()
+
+
+@patch("ynab_tools.commands.tx.client")
+def test_update_transfer_refuses_a_transaction_that_already_is_one(mock_client):
+    mock_client.list_accounts.return_value = [_account_obj("chk", "Main Checking", "payee-chk")]
+    mock_client.get_transaction.return_value = MagicMock(transfer_account_id="other")
+
+    result = runner.invoke(app, ["tx", "update", "tx-1", "--transfer", "Main Checking"])
+
+    assert result.exit_code == 1
+    mock_client.update_transaction.assert_not_called()

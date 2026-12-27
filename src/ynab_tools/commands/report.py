@@ -595,3 +595,71 @@ def _trend_arrow(prev: int, curr: int) -> str:
     if pct < -15:
         return f"[green]↓ {pct:+.0f}%[/green]"
     return f"[dim]→ {pct:+.0f}%[/dim]"
+
+
+# ── Category history ─────────────────────────────────────────────────────────
+
+
+@app.command("category")
+def report_category(
+    names: list[str] = typer.Argument(..., help="Category names (substring); each may match several"),
+    by: str = typer.Option("year", "--by", help="Group rows by year or month"),
+    since: str | None = typer.Option(None, "--since", help="Start date (YYYY-MM-DD); default full history"),
+    json_output: bool = JsonFlag,
+    budget: str | None = BudgetOpt,
+):
+    """Net amount per category for each year or month, across the full history.
+
+    Split transactions count only the lines in the chosen categories. Amounts
+    keep YNAB's sign: spending is negative, refunds positive.
+    """
+    if by not in ("year", "month"):
+        console.print("[red]--by takes year or month[/red]")
+        raise typer.Exit(1)
+    try:
+        categories = [c for g in client.list_categories(budget_id=budget) for c in g.categories if not c.deleted]
+        chosen: dict[str, str] = {}
+        for name in names:
+            found = [c for c in categories if name.lower() in c.name.lower()]
+            if not found:
+                console.print(f"[red]No category matching '{name}'[/red]")
+                raise typer.Exit(1)
+            chosen.update({str(c.id): c.name for c in found})
+        txs = client.list_transactions(budget_id=budget, since_date=since)
+    except RuntimeError as e:
+        console.print(f"[red]{e}[/red]")
+        raise typer.Exit(1)
+
+    width = 4 if by == "year" else 7
+    totals: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for t in txs:
+        if t.deleted:
+            continue
+        lines = [s for s in (t.subtransactions or []) if not s.deleted] or [t]
+        for line in lines:
+            cid = str(line.category_id)
+            if cid in chosen:
+                totals[str(t.var_date)[:width]][chosen[cid]] += line.amount
+
+    columns = sorted(set(chosen.values()))
+    rows = [
+        {"period": period, **{c: totals[period].get(c, 0) for c in columns}, "total": sum(totals[period].values())}
+        for period in sorted(totals)
+    ]
+    if json_output:
+        print_json(rows)
+        return
+    if not rows:
+        console.print("[dim]No transactions in those categories.[/dim]")
+        return
+
+    table = Table(title=f"By {by}")
+    table.add_column(by.capitalize())
+    for c in columns:
+        table.add_column(c, justify="right")
+    table.add_column("Total", justify="right", style="bold")
+    for r in rows:
+        table.add_row(r["period"], *(format_amount_colored(r[c]) for c in columns), format_amount_colored(r["total"]))
+    table.add_row("All", *(format_amount_colored(sum(r[c] for r in rows)) for c in columns),
+                  format_amount_colored(sum(r["total"] for r in rows)), style="bold")
+    console.print(table)
