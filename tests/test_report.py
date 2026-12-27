@@ -1,5 +1,7 @@
 """Tests for report commands and budget check."""
 
+import json
+from datetime import date, timedelta
 from unittest.mock import MagicMock, patch
 from uuid import UUID
 
@@ -15,8 +17,15 @@ from ynab_tools.commands.report import (
     _since_date,
     _trend_arrow,
 )
+from ynab_tools.config import Profile
 
 runner = CliRunner()
+
+# `budget check` warns about accounts unreconciled for 30+ days. A literal
+# date here passes only until it ages past that threshold, so derive the
+# "recently reconciled" and "long overdue" dates from today instead.
+RECENTLY_RECONCILED = (date.today() - timedelta(days=5)).isoformat()
+LONG_OVERDUE = (date.today() - timedelta(days=200)).isoformat()
 
 
 # ── Mock factories ───────────────────────────────────────────────────────────
@@ -383,7 +392,7 @@ def test_report_trends_json(mock_client):
 def test_budget_check_all_pass(mock_client):
     mock_client.get_month.return_value = _mock_month(to_be_budgeted=0)
     mock_client.list_accounts.return_value = [
-        _mock_account(last_reconciled_at="2026-03-20"),
+        _mock_account(last_reconciled_at=RECENTLY_RECONCILED),
     ]
     mock_client.list_categories.return_value = [
         _mock_category_group("Bills", [_mock_category("Rent", balance=50000)]),
@@ -399,7 +408,7 @@ def test_budget_check_all_pass(mock_client):
 def test_budget_check_overspent(mock_client):
     mock_client.get_month.return_value = _mock_month(to_be_budgeted=0)
     mock_client.list_accounts.return_value = [
-        _mock_account(last_reconciled_at="2026-03-20"),
+        _mock_account(last_reconciled_at=RECENTLY_RECONCILED),
     ]
     mock_client.list_categories.return_value = [
         _mock_category_group("Bills", [_mock_category("Groceries", balance=-25000)]),
@@ -442,7 +451,7 @@ def test_budget_check_rta_negative(mock_client):
 def test_budget_check_stale_reconciliation(mock_client):
     mock_client.get_month.return_value = _mock_month(to_be_budgeted=0)
     mock_client.list_accounts.return_value = [
-        _mock_account(name="Checking", last_reconciled_at="2026-01-01"),
+        _mock_account(name="Checking", last_reconciled_at=LONG_OVERDUE),
     ]
     mock_client.list_categories.return_value = []
     mock_client.list_transactions.return_value = []
@@ -457,7 +466,7 @@ def test_budget_check_stale_reconciliation(mock_client):
 def test_budget_check_cc_mismatch(mock_client):
     mock_client.get_month.return_value = _mock_month(to_be_budgeted=0)
     mock_client.list_accounts.return_value = [
-        _mock_account(name="Visa", acct_type="creditCard", balance=-250000, last_reconciled_at="2026-03-20"),
+        _mock_account(name="Visa", acct_type="creditCard", balance=-250000, last_reconciled_at=RECENTLY_RECONCILED),
     ]
     mock_client.list_categories.return_value = [
         _mock_category_group("Credit Card Payments", [_mock_category("Visa", balance=200000)]),
@@ -626,7 +635,7 @@ def _mock_category_with_goal(name="Savings", balance=50000, goal_under_funded=0,
 def test_budget_check_underfunded_goals(mock_client):
     mock_client.get_month.return_value = _mock_month(to_be_budgeted=0)
     mock_client.list_accounts.return_value = [
-        _mock_account(last_reconciled_at="2026-03-20"),
+        _mock_account(last_reconciled_at=RECENTLY_RECONCILED),
     ]
     mock_client.list_categories.return_value = [
         _mock_category_group(
@@ -710,7 +719,7 @@ def test_budget_check_all_new_checks_pass(mock_client):
     month.age_of_money = 60
     mock_client.get_month.return_value = month
     mock_client.list_accounts.return_value = [
-        _mock_account(last_reconciled_at="2026-03-20"),
+        _mock_account(last_reconciled_at=RECENTLY_RECONCILED),
     ]
     mock_client.list_categories.return_value = [
         _mock_category_group(
@@ -728,3 +737,255 @@ def test_budget_check_all_new_checks_pass(mock_client):
     result = runner.invoke(app, ["budget", "check"])
     assert result.exit_code == 0
     assert "All checks passed" in result.output
+
+
+def _mock_assign_category(name, group, balance=0, budgeted=0, cat_id=None):
+    c = MagicMock()
+    c.id = cat_id or f"id-{name}"
+    c.name = name
+    c.category_group_name = group
+    c.balance = balance
+    c.budgeted = budgeted
+    c.deleted = False
+    c.hidden = False
+    c.goal_under_funded = 0
+    return c
+
+
+@patch("ynab_tools.money.assign.client")
+@patch("ynab_tools.money.snapshot.load_profile")
+@patch("ynab_tools.money.snapshot.client")
+def test_assign_funds_by_profile_priority_when_rta_is_short(mock_client, mock_profile, assign_client):
+    """With too little to cover everything, the profile's order decides."""
+    month = _mock_month(to_be_budgeted=100_000)  # $100 available
+    month.categories = [
+        _mock_assign_category("Rent", "Housing", balance=-80_000),
+        _mock_assign_category("Hobbies", "Lifestyle", balance=-80_000),
+    ]
+    mock_client.get_month.return_value = month
+    mock_client.list_accounts.return_value = []
+    mock_client.list_transactions.return_value = []
+    mock_profile.return_value = Profile(funding_priority=["Housing", "Lifestyle"])
+
+    # The default only previews: nothing is written.
+    result = runner.invoke(app, ["budget", "assign"])
+    assign_client.update_month_category.assert_not_called()
+
+    assert result.exit_code == 0
+    # Only $100 available and each needs $80, so exactly one is funded.
+    # Rich wraps the warning, so collapse whitespace before matching on it.
+    flat = " ".join(result.output.split())
+    assert "Rent" in flat
+    # Hobbies appears only as left out, never as a planned item.
+    assert flat.count("Hobbies") == 1
+    assert "Hobbies: Ready to Assign ran out" in flat
+
+
+@patch("ynab_tools.money.assign.client")
+@patch("ynab_tools.money.snapshot.load_profile")
+@patch("ynab_tools.money.snapshot.client")
+def test_assign_funds_everything_when_rta_is_sufficient(mock_client, mock_profile, assign_client):
+    """An ample balance funds every category regardless of priority."""
+    month = _mock_month(to_be_budgeted=1_000_000)
+    month.categories = [
+        _mock_assign_category("Rent", "Housing", balance=-80_000),
+        _mock_assign_category("Hobbies", "Lifestyle", balance=-80_000),
+    ]
+    mock_client.get_month.return_value = month
+    mock_client.list_accounts.return_value = []
+    mock_client.list_transactions.return_value = []
+    mock_profile.return_value = Profile(funding_priority=["Housing", "Lifestyle"])
+
+    # The default only previews: nothing is written.
+    result = runner.invoke(app, ["budget", "assign"])
+    assign_client.update_month_category.assert_not_called()
+
+    assert result.exit_code == 0
+    flat = " ".join(result.output.split())
+    assert "Rent" in flat
+    assert "Hobbies" in flat
+    assert "Ready to Assign ran out" not in flat
+
+
+# ── budget check --month ─────────────────────────────────────────────────────
+
+
+def _month_tx(tx_date, amount=-10_000, payee="Shop", account="Checking", account_id="chk",
+              category_id=None, approved=True):
+    t = MagicMock()
+    t.var_date = date.fromisoformat(tx_date)
+    t.amount = amount
+    t.payee_name = payee
+    t.account_name = account
+    t.account_id = account_id
+    t.category_id = category_id
+    t.transfer_account_id = None
+    t.approved = approved
+    t.deleted = False
+    return t
+
+
+def _month_category(name, balance, group):
+    c = _mock_category(name, balance=balance)
+    c.category_group_name = group
+    return c
+
+
+@patch("ynab_tools.commands.budget.client")
+def test_budget_check_past_month_uses_that_months_data(mock_client):
+    month = _mock_month(to_be_budgeted=0)
+    month.categories = [_month_category("Rent", -5_000, "Bills")]
+    mock_client.get_month.return_value = month
+    mock_client.list_accounts.return_value = []
+    mock_client.list_transactions.return_value = [
+        _month_tx("2026-03-10"),                  # uncategorized, in March
+        _month_tx("2026-04-02"),                  # uncategorized, outside March
+        _month_tx("2026-03-12", category_id="c"),
+    ]
+
+    result = runner.invoke(app, ["budget", "check", "--month", "2026-03"])
+    output = " ".join(result.output.split())
+
+    assert result.exit_code == 0
+    mock_client.get_month.assert_called_with("2026-03-01", budget_id=None)
+    mock_client.list_categories.assert_not_called()
+    assert "Bills > Rent" in output
+    assert "1 uncategorized" in output
+    assert "skipped for a past month" in output
+
+
+@patch("ynab_tools.commands.budget.client")
+def test_budget_check_flags_mirrored_reconciliation_adjustments(mock_client):
+    """Equal and opposite adjustments on two accounts hide a payment linked to the wrong one."""
+    month = _mock_month(to_be_budgeted=0)
+    month.categories = []
+    mock_client.get_month.return_value = month
+    mock_client.list_accounts.return_value = []
+    mock_client.list_transactions.return_value = [
+        _month_tx("2026-03-23", -205_990, "Reconciliation Balance Adjustment", "Chase Freedom", "fr", "c"),
+        _month_tx("2026-03-23", 205_990, "Reconciliation Balance Adjustment", "Chase Sapphire", "sa", "c"),
+        _month_tx("2026-03-23", 14_000, "Reconciliation Balance Adjustment", "Bank of America", "boa", "c"),
+    ]
+
+    result = runner.invoke(app, ["budget", "check", "--month", "2026-03"])
+    output = " ".join(result.output.split())
+
+    assert "1 mirrored reconciliation adjustment" in output
+    assert "Chase Freedom" in output and "Chase Sapphire" in output
+    assert "Bank of America" not in output
+
+
+@patch("ynab_tools.commands.budget.client")
+def test_budget_check_card_in_credit_is_not_debt(mock_client):
+    """A positive card balance is credit; nothing needs to be set aside to pay it."""
+    mock_client.get_month.return_value = _mock_month(to_be_budgeted=0)
+    mock_client.list_accounts.return_value = [
+        _mock_account(name="Amazon", acct_type="creditCard", balance=2_754_290, last_reconciled_at=RECENTLY_RECONCILED),
+    ]
+    mock_client.list_categories.return_value = [
+        _mock_category_group("Credit Card Payments", [_mock_category("Amazon", balance=0)]),
+    ]
+    mock_client.list_transactions.return_value = []
+
+    result = runner.invoke(app, ["budget", "check"])
+
+    assert "mismatch" not in result.output.lower()
+
+
+# ── report category ──────────────────────────────────────────────────────────
+
+
+def _cat_tx(category_id, amount, tx_date, subtransactions=(), deleted=False):
+    t = MagicMock()
+    t.category_id = category_id
+    t.amount = amount
+    t.var_date = date.fromisoformat(tx_date)
+    t.deleted = deleted
+    t.subtransactions = list(subtransactions)
+    return t
+
+
+def _sub(category_id, amount, deleted=False):
+    s = MagicMock()
+    s.category_id = category_id
+    s.amount = amount
+    s.deleted = deleted
+    return s
+
+
+def _history_categories():
+    group = MagicMock()
+    group.name = "Family"
+    rent, school = MagicMock(), MagicMock()
+    rent.id, rent.name, rent.deleted = "rent", "Kid Rent", False
+    school.id, school.name, school.deleted = "school", "School", False
+    group.categories = [rent, school]
+    return [group]
+
+
+@patch("ynab_tools.commands.report.client")
+def test_report_category_totals_each_category_per_year(mock_client):
+    mock_client.list_categories.return_value = _history_categories()
+    mock_client.list_transactions.return_value = [
+        _cat_tx("rent", -1_000_000, "2025-03-01"),
+        _cat_tx("rent", -2_000_000, "2026-03-01"),
+        _cat_tx("school", -5_000_000, "2024-09-01"),
+        _cat_tx("other", -9_000_000, "2025-01-01"),
+    ]
+
+    result = runner.invoke(app, ["report", "category", "Kid Rent", "School", "--by", "year", "--json"])
+
+    assert result.exit_code == 0, result.output
+    rows = {r["period"]: r for r in json.loads(result.output)}
+    assert rows["2024"] == {"period": "2024", "Kid Rent": 0, "School": -5_000_000, "total": -5_000_000}
+    assert rows["2025"]["Kid Rent"] == -1_000_000 and rows["2025"]["total"] == -1_000_000
+    assert rows["2026"]["total"] == -2_000_000
+    assert mock_client.list_transactions.call_args.kwargs.get("since_date") is None
+
+
+@patch("ynab_tools.commands.report.client")
+def test_report_category_counts_only_the_split_line_in_the_category(mock_client):
+    mock_client.list_categories.return_value = _history_categories()
+    split = _cat_tx(None, -3_000_000, "2026-05-01",
+                    subtransactions=[_sub("school", -1_000_000), _sub("other", -2_000_000)])
+    mock_client.list_transactions.return_value = [split]
+
+    result = runner.invoke(app, ["report", "category", "School", "--json"])
+
+    assert json.loads(result.output) == [{"period": "2026", "School": -1_000_000, "total": -1_000_000}]
+
+
+@patch("ynab_tools.commands.report.client")
+def test_report_category_ignores_deleted_transactions_and_lines(mock_client):
+    mock_client.list_categories.return_value = _history_categories()
+    mock_client.list_transactions.return_value = [
+        _cat_tx("school", -1_000_000, "2026-05-01", deleted=True),
+        _cat_tx(None, -2_000_000, "2026-05-01", subtransactions=[_sub("school", -2_000_000, deleted=True)]),
+        _cat_tx("school", -500_000, "2026-06-01"),
+    ]
+
+    result = runner.invoke(app, ["report", "category", "School", "--json"])
+
+    assert json.loads(result.output)[0]["total"] == -500_000
+
+
+@patch("ynab_tools.commands.report.client")
+def test_report_category_by_month(mock_client):
+    mock_client.list_categories.return_value = _history_categories()
+    mock_client.list_transactions.return_value = [
+        _cat_tx("school", -1_000_000, "2026-05-01"),
+        _cat_tx("school", -2_000_000, "2026-06-15"),
+    ]
+
+    result = runner.invoke(app, ["report", "category", "School", "--by", "month", "--json"])
+
+    assert [r["period"] for r in json.loads(result.output)] == ["2026-05", "2026-06"]
+
+
+@patch("ynab_tools.commands.report.client")
+def test_report_category_refuses_an_unknown_category(mock_client):
+    mock_client.list_categories.return_value = _history_categories()
+
+    result = runner.invoke(app, ["report", "category", "Boats"])
+
+    assert result.exit_code == 1
