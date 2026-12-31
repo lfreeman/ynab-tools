@@ -11,6 +11,7 @@ from rich.table import Table
 
 from ..api import client
 from ..config import ProfileError, load_config, save_config
+from ..money.quality import tracking_account_ids
 from ..utils.formatting import err_console, format_amount, format_amount_colored, parse_amount, print_json
 
 app = typer.Typer(help="Budget management.", no_args_is_help=True)
@@ -481,10 +482,12 @@ def check_budget(
             warnings += 1
             console.print(f"[yellow]  WARN[/yellow]  Age of Money: {age_of_money} days (< 30)")
 
-    # 7. Uncategorized transactions
+    # 7. Uncategorized transactions (tracking accounts never take a category)
+    off_budget = tracking_account_ids(accounts)
     uncategorized = [
         t for t in txs
         if not t.deleted and not t.transfer_account_id and not t.category_id
+        and str(t.account_id) not in off_budget
         and (t.payee_name or "") not in ("Starting Balance", "Manual Balance Adjustment")
     ]
     if not uncategorized:

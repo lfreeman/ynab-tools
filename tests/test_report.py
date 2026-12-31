@@ -825,6 +825,26 @@ def _month_tx(tx_date, amount=-10_000, payee="Shop", account="Checking", account
     return t
 
 
+@patch("ynab_tools.commands.budget.client")
+def test_budget_check_ignores_uncategorized_in_tracking_accounts(mock_client):
+    tracking = MagicMock()
+    tracking.id = "brokerage"
+    tracking.on_budget = False
+    tracking.closed = True
+    mock_client.get_month.return_value = _mock_month(to_be_budgeted=0)
+    mock_client.list_accounts.return_value = [tracking]
+    mock_client.list_transactions.return_value = [
+        _month_tx("2026-03-10", payee="Market Value", account="Brokerage", account_id="brokerage"),
+        _month_tx("2026-03-11"),
+    ]
+
+    result = runner.invoke(app, ["budget", "check", "--month", "2026-03"])
+    output = " ".join(result.output.split())
+
+    assert result.exit_code == 0
+    assert "1 uncategorized" in output
+
+
 def _month_category(name, balance, group):
     c = _mock_category(name, balance=balance)
     c.category_group_name = group
