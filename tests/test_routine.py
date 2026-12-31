@@ -174,3 +174,46 @@ def test_routine_without_a_deletion_record_reports_no_restored_schedules(mock_cl
 
     assert result.exit_code == 0, result.output
     assert "came back" not in result.output
+
+
+def _goal_profile():
+    from ynab_tools.config import Goal, Profile
+
+    return Profile(goals={"safety_net": Goal(category="Safety Net", account="Savings")})
+
+
+@patch("ynab_tools.commands.routine.load_profile")
+@patch("ynab_tools.commands.routine.client")
+def test_routine_flags_a_goal_account_holding_more_than_its_category(mock_client, mock_profile):
+    mock_profile.return_value = _goal_profile()
+    _setup(
+        mock_client,
+        txs=[],
+        categories=[_group("Goals", [_category("sn", "Safety Net", 4_000_000)])],
+        accounts=[_account("sav", "Savings", "savings", 5_000_000)],
+    )
+
+    result = runner.invoke(app, ["routine"])
+    output = " ".join(result.output.split())
+
+    assert result.exit_code == 0
+    assert "Savings holds $5,000.00 but Safety Net has $4,000.00" in output
+    assert "assign $1,000.00 to Safety Net" in output
+
+
+@patch("ynab_tools.commands.routine.load_profile")
+@patch("ynab_tools.commands.routine.client")
+def test_routine_passes_a_goal_account_equal_to_its_category(mock_client, mock_profile):
+    mock_profile.return_value = _goal_profile()
+    _setup(
+        mock_client,
+        txs=[],
+        categories=[_group("Goals", [_category("sn", "Safety Net", 5_000_000)])],
+        accounts=[_account("sav", "Savings", "savings", 5_000_000)],
+    )
+
+    result = runner.invoke(app, ["routine"])
+    output = " ".join(result.output.split())
+
+    assert result.exit_code == 0
+    assert "Goal accounts match their categories" in output

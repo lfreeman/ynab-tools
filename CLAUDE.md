@@ -177,6 +177,14 @@ notebooks/explore.ipynb
   name ("Transfer : ", "Starting Balance", "Manual Balance Adjustment",
   "Reconciliation Balance Adjustment") — the API returns 400; use a regular
   payee such as "Vanguard Market Value" for a balance update
+- Payee rename uses `update_payee` with `PatchPayeeWrapper` + `SavePayee`
+- Updating `goal_target` on an existing monthly target keeps it monthly; no
+  tested API call removes a target — delete it in the app (Edit Target → Delete)
+- A past month's `to_be_budgeted` already subtracts money assigned in later
+  months, so it shrinks when a later month is funded
+- An imported transaction arrives with the category last used for its payee,
+  so it never reaches `tx categorize-rules`; to change where a payee lands,
+  recategorize its most recent transaction
 
 ## Current Phase
 

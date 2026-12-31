@@ -146,7 +146,7 @@ def test_load_profile_reads_every_money_setting(monkeypatch, tmp_path):
         "college_categories": ["Tuition"],
         "savings_held_groups": ["Savings Goals"],
         "goals": {
-            "safety_net": {"category": "Safety Net"},
+            "safety_net": {"category": "Safety Net", "account": "My Savings"},
             "car": {"category": "Next Car", "amount": 15000, "by": "2027-09-01"},
         },
         "goal_group": "Goals",
@@ -162,7 +162,7 @@ def test_load_profile_reads_every_money_setting(monkeypatch, tmp_path):
     assert profile.college_categories == ["Tuition"]
     assert profile.savings_held_groups == ["Savings Goals"]
     assert profile.goals == {
-        "safety_net": Goal(category="Safety Net"),
+        "safety_net": Goal(category="Safety Net", account="My Savings"),
         "car": Goal(category="Next Car", amount=15_000_000, by=date(2027, 9, 1)),
     }
     assert profile.goal_group == "Goals"

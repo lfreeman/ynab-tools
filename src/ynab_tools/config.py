@@ -37,11 +37,14 @@ class Goal:
 
     `amount` is in milliunits (written in dollars in profile.json). Without an
     amount and date, commands estimate the target from the budget's records.
+    `account` names an account whose whole balance belongs to the goal; when
+    set, `ynab routine` reports any difference between it and the category.
     """
 
     category: str
     amount: int | None = None
     by: date | None = None
+    account: str = ""
 
 
 @dataclass
@@ -158,6 +161,7 @@ def load_profile() -> Profile:
                 category=g.get("category", ""),
                 amount=_milliunits(g, "amount", f"goals.{name}.amount", required=False),
                 by=_iso_date(g, "by", f"goals.{name}.by", required=False),
+                account=g.get("account", ""),
             )
             for name, g in data.get("goals", {}).items()
         },

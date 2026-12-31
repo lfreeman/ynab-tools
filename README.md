@@ -193,7 +193,7 @@ is optional — commands fall back to built-in behaviour when a file is absent.
   "college_categories": ["Tuition"],
   "savings_held_groups": ["Savings Goals"],
   "goals": {
-    "safety_net": { "category": "Safety Net" },
+    "safety_net": { "category": "Safety Net", "account": "My Savings" },
     "car": { "category": "Next Car", "amount": 20000, "by": "2027-06-01" },
     "school": { "category": "Tuition" }
   },
@@ -211,6 +211,9 @@ is optional — commands fall back to built-in behaviour when a file is absent.
 cover everything; `budget assign` lists what it left out.
 `college_categories` are the categories holding college costs: they join the
 proposed essential set and are the basis of the school goal's estimate.
+A goal's optional `account` names an account whose whole balance belongs to
+that goal; `ynab routine` then reports any difference between the account and
+the goal's category.
 
 Amounts are in dollars and dates are `YYYY-MM-DD`. A goal without an amount and
 date gets an estimate from the budget's own records. `safety_net_months`,

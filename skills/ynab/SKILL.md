@@ -174,6 +174,19 @@ holds activity YNAB never received — find it before reconciling.
   with the broker's current value monthly — `ynab routine --monthly` lists the
   ones not updated in 30 days. The stale-feed check skips them on purpose: it
   only covers on-budget accounts.
+- **Both halves of a transfer imported, but not linked.** Each account shows
+  its own uncategorized bank import. Do not categorize them. In the web app,
+  set the payee of one half to the other account's transfer payee and save:
+  YNAB merges it with the import already sitting in the other account, so no
+  duplicate appears. Confirm that both account balances are unchanged.
+- **A card payment category that holds more than the card owes may be
+  timing.** When the surplus equals a recent payment that is still pending or
+  unapproved, leave it: it disappears once the payment settles. Move the
+  surplus back to Ready to Assign only when no recent payment explains it.
+- **A hidden category can still hold money.** A paid-off loan keeps whatever
+  was assigned after its last payment, out of sight. Before calling a figure
+  final, list hidden categories with a non-zero balance and move the money
+  back to Ready to Assign.
 
 ## Private data
 

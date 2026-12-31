@@ -6,6 +6,8 @@ import typer
 from rich.console import Console
 
 from ..api import client
+from ..config import load_profile
+from ..money.quality import goal_account_gaps
 from ..utils.formatting import format_amount, format_amount_colored
 
 app = typer.Typer(help="Daily/monthly routine checks.", invoke_without_command=True)
@@ -249,6 +251,30 @@ def _daily_checks(budget_id: str | None = None) -> int:
             console.print(f"[yellow]  WARN[/yellow]  Age of Money: {age_of_money} days (target: 30+)")
     else:
         console.print("[dim]  INFO[/dim]  Age of Money: not available")
+
+    # 7. Goals kept in a dedicated account: the account and the category must agree
+    goals = load_profile().goals
+    gaps = goal_account_gaps(goals, accounts, categories)
+    for key, held, labelled in gaps:
+        goal = goals[key]
+        attention += 1
+        if held is None:
+            detail = f"no open account named {goal.account} -- fix goals.{key}.account in profile.json"
+        elif labelled is None:
+            detail = f"no category named {goal.category} -- fix goals.{key}.category in profile.json"
+        elif held > labelled:
+            detail = (
+                f"{goal.account} holds {format_amount(held)} but {goal.category} has"
+                f" {format_amount(labelled)} -- assign {format_amount(held - labelled)} to {goal.category}"
+            )
+        else:
+            detail = (
+                f"{goal.category} has {format_amount(labelled)} but {goal.account} holds only"
+                f" {format_amount(held)} -- {format_amount(labelled - held)} of it sits in another account"
+            )
+        console.print(f"[yellow]  WARN[/yellow]  Goal {key}: {detail}")
+    if not gaps and any(g.account for g in goals.values()):
+        console.print("[green]  PASS[/green]  Goal accounts match their categories")
 
     return attention
 

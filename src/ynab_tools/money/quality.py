@@ -210,6 +210,32 @@ def stale_feeds(accounts: list, txs: list, today: date, days: int = FEED_STALE_D
     return stale
 
 
+def goal_account_gaps(goals: dict, accounts: list, groups: list) -> list[tuple]:
+    """Goals whose dedicated account and category hold different amounts.
+
+    Only a goal that names an `account` is checked: that account's whole balance
+    is meant to sit in the goal's category. Names match case-insensitively.
+    Returns (goal key, account balance, category balance) for each mismatch, in
+    milliunits; a balance is None when no open account or no category has that name.
+    """
+    gaps = []
+    for key, goal in goals.items():
+        if not goal.account:
+            continue
+        wanted = goal.account.strip().casefold()
+        named = goal.category.casefold()
+        account = next((a for a in accounts if not a.closed and a.name.strip().casefold() == wanted), None)
+        category = next(
+            (c for g in groups for c in g.categories if not c.deleted and c.name.casefold() == named),
+            None,
+        )
+        held = account.balance if account else None
+        labelled = category.balance if category else None
+        if held is None or labelled is None or held != labelled:
+            gaps.append((key, held, labelled))
+    return gaps
+
+
 def tracking_account_ids(accounts: list) -> set[str]:
     """Ids of off-budget (tracking) accounts, whose transactions never take a category."""
     return {str(a.id) for a in accounts if not a.on_budget}
